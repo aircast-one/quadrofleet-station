@@ -1,40 +1,20 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# =============================================================================
-# package-mac.sh - Build a self-contained macOS .app / .dmg for QuadroFleet
-# Station with a bundled JRE, a pruned GStreamer runtime, and SDL2. The result
-# runs with no external dependencies (no Homebrew, no GStreamer.framework).
-#
-# Usage:
-#   ./scripts/package-mac.sh <numeric-version>     # e.g. 1.0.0
-#
-# Optional signing / notarization (skipped when unset):
-#   MACOS_SIGNING_IDENTITY   - Developer ID Application identity
-#   MACOS_NOTARIZE_PROFILE   - notarytool keychain profile name
-#
-# Source of native libraries (override for CI):
-#   GSTREAMER_FRAMEWORK      - default /Library/Frameworks/GStreamer.framework
-#   SDL2_DYLIB               - default from Homebrew prefix
-# =============================================================================
-
 VERSION="${1:?Usage: $0 <numeric-version>}"
 APP_NAME="QuadroFleet Station"
 MAIN_JAR="app.jar"
 MAIN_CLASS="com.quadrofleet.Launcher"
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+ENTITLEMENTS="$ROOT/scripts/macos-entitlements.plist"
+IDENTITY="${MACOS_SIGNING_IDENTITY:-}"
+NOTARIZE_PROFILE="${MACOS_NOTARIZE_PROFILE:-}"
 GST_FW="${GSTREAMER_FRAMEWORK:-/Library/Frameworks/GStreamer.framework}"
-# Homebrew's sdl2 is sdl2-compat: libSDL2 forwards to the sdl2-compat impl,
-# which dlopens the real SDL3 via @loader_path/libSDL3.dylib. Bundle the impl
-# (as libSDL2.dylib) alongside SDL3 so the app has no external SDL dependency.
 SDL2_DYLIB="${SDL2_DYLIB:-$(brew --prefix sdl2-compat 2>/dev/null)/lib/libSDL2-2.0.0.dylib}"
 SDL3_DYLIB="${SDL3_DYLIB:-$(brew --prefix sdl3 2>/dev/null)/lib/libSDL3.dylib}"
 
 GST_SRC="$GST_FW/Versions/Current/lib"
-# Plugins required by the app pipeline (application.properties):
-#   udpsrc rtph265depay h265parse avdec_h265 videoscale videoconvert appsink
-# In GStreamer 1.24 videoscale/videoconvert are provided by videoconvertscale.
 PLUGINS=(
   libgstcoreelements.dylib
   libgstudp.dylib
@@ -52,6 +32,8 @@ PLUGINS=(
 BUILD="$ROOT/build"
 STAGE="$BUILD/pkg-mac"
 INPUT="$STAGE/input"
+IMAGE="$STAGE/image"
+APP="$IMAGE/$APP_NAME.app"
 DEST="$BUILD/dist-mac"
 
 echo "▶ Building runtime jars"
@@ -64,16 +46,9 @@ mkdir -p "$INPUT" "$DEST"
 cp "$ROOT/app/build/install/app/lib/app.jar" "$INPUT/"
 
 echo "▶ Bundling pruned GStreamer runtime"
-# The framework dylibs reference each other via @rpath with a baked
-# @loader_path/../lib rpath, so they must live in a directory named "lib" with
-# plugins under lib/gstreamer-1.0 (the framework's own layout). Flattening
-# breaks @rpath resolution and the app then only works on machines that already
-# have GStreamer installed.
 GST_DST="$INPUT/native/gstreamer/lib"
 mkdir -p "$GST_DST/gstreamer-1.0"
-# core shared libraries (self-contained closure for the plugins above)
 cp "$GST_SRC"/*.dylib "$GST_DST/"
-# only the plugins we use
 for p in "${PLUGINS[@]}"; do
   if [ -f "$GST_SRC/gstreamer-1.0/$p" ]; then
     cp "$GST_SRC/gstreamer-1.0/$p" "$GST_DST/gstreamer-1.0/"
@@ -89,15 +64,44 @@ cp -L "$SDL3_DYLIB" "$INPUT/native/sdl2/libSDL3.dylib"
 
 echo "▶ Bundle size: $(du -sh "$INPUT/native" | cut -f1)"
 
-SIGN_ARGS=()
-if [ -n "${MACOS_SIGNING_IDENTITY:-}" ]; then
-  SIGN_ARGS=(--mac-sign --mac-signing-key-user-name "$MACOS_SIGNING_IDENTITY")
-  echo "▶ Signing enabled: $MACOS_SIGNING_IDENTITY"
+sign() { codesign --force --options runtime --timestamp --sign "$IDENTITY" "$@"; }
+
+sign_jar_natives() {
+  local jar="$1" work
+  work="$(mktemp -d)"
+  unzip -Z1 "$jar" | grep -E '\.(dylib|jnilib)$' > "$work/natives.txt" || true
+  [ -s "$work/natives.txt" ] || return 0
+  mkdir "$work/jar"
+  (cd "$work/jar" && xargs unzip -q "$jar" < "$work/natives.txt")
+  while read -r native; do sign "$work/jar/$native"; done < "$work/natives.txt"
+  (cd "$work/jar" && xargs jar uf "$jar" < "$work/natives.txt")
+  rm -rf "$work"
+}
+
+sign_app() {
+  local main="$APP/Contents/MacOS/$APP_NAME"
+  find "$APP/Contents" -type f -print0 | xargs -0 file | grep 'Mach-O' \
+    | sed -E 's/( \(for architecture [a-z0-9_]+\))?:.*$//' | sort -u | grep -vxF "$main" \
+    | while read -r binary; do
+        if file "$binary" | grep -q 'executable'; then
+          sign --entitlements "$ENTITLEMENTS" "$binary"
+        else
+          sign "$binary"
+        fi
+      done
+  sign "$APP/Contents/runtime"
+  sign --entitlements "$ENTITLEMENTS" "$APP"
+  codesign --verify --deep --strict "$APP"
+}
+
+if [ -n "$IDENTITY" ]; then
+  echo "▶ Signing natives inside $MAIN_JAR: $IDENTITY"
+  sign_jar_natives "$INPUT/$MAIN_JAR"
 fi
 
-echo "▶ jpackage ($1)"
+echo "▶ jpackage app image ($VERSION)"
 jpackage \
-  --type dmg \
+  --type app-image \
   --name "$APP_NAME" \
   --app-version "$VERSION" \
   --input "$INPUT" \
@@ -106,15 +110,29 @@ jpackage \
   --java-options "-Dgstreamer.path=\$APPDIR/native/gstreamer/lib" \
   --java-options "-Dsdl2.path=\$APPDIR/native/sdl2" \
   --java-options "-Djava.library.path=\$APPDIR/native/sdl2" \
-  --dest "$DEST" \
-  ${SIGN_ARGS[@]+"${SIGN_ARGS[@]}"}
+  --dest "$IMAGE"
 
-DMG="$(ls "$DEST"/*.dmg)"
+if [ -n "$IDENTITY" ]; then
+  echo "▶ Signing app bundle"
+  sign_app
+fi
+
+echo "▶ Building dmg"
+DMG="$DEST/$APP_NAME-$VERSION.dmg"
+DMG_ROOT="$STAGE/dmg"
+mkdir -p "$DMG_ROOT"
+cp -R "$APP" "$DMG_ROOT/"
+ln -s /Applications "$DMG_ROOT/Applications"
+hdiutil create -volname "$APP_NAME" -srcfolder "$DMG_ROOT" -ov -format UDZO "$DMG"
 echo "▶ Built: $DMG"
 
-if [ -n "${MACOS_NOTARIZE_PROFILE:-}" ]; then
+if [ -n "$IDENTITY" ]; then
+  codesign --force --timestamp --sign "$IDENTITY" "$DMG"
+fi
+
+if [ -n "$NOTARIZE_PROFILE" ]; then
   echo "▶ Notarizing"
-  xcrun notarytool submit "$DMG" --keychain-profile "$MACOS_NOTARIZE_PROFILE" --wait
+  xcrun notarytool submit "$DMG" --keychain-profile "$NOTARIZE_PROFILE" --wait
   xcrun stapler staple "$DMG"
 fi
 

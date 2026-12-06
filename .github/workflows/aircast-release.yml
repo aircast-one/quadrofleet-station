@@ -1,26 +1,14 @@
 name: Aircast Release
 
-# Builds self-contained QuadroFleet Station installers (macOS .dmg, Windows
-# .msi, Linux .deb) on a version tag and publishes a GitHub release. Each
-# installer bundles a JRE plus a pruned GStreamer runtime and SDL2, so it runs
-# with no external dependencies.
-#
-# Tags are created with `make release.<patch|minor|major|dev|staging>`.
-#
-# Optional macOS signing/notarization secrets (build is unsigned when unset):
-#   MACOS_SIGNING_IDENTITY   - Developer ID Application identity name
-#   MACOS_NOTARIZE_PROFILE   - notarytool keychain profile (set up in a prior step)
-# Uses the built-in GITHUB_TOKEN for the release — no PAT needed.
-
 permissions:
   contents: write
 
 on:
   push:
     tags:
-      - "aircast-v[0-9]+.[0-9]+.[0-9]+" # production: aircast-v1.0.0
-      - "aircast-v*-staging.*" # staging:     aircast-v1.0.0-staging.1
-      - "aircast-v*-dev.*" # development:  aircast-v1.0.1-dev.1
+      - "aircast-v[0-9]+.[0-9]+.[0-9]+"
+      - "aircast-v*-staging.*"
+      - "aircast-v*-dev.*"
   workflow_dispatch:
     inputs:
       version:
@@ -47,7 +35,6 @@ jobs:
           else
             VERSION="${{ inputs.version }}"
           fi
-          # jpackage requires a plain numeric MAJOR.MINOR.PATCH version
           APP_VERSION="${VERSION#aircast-v}"
           APP_VERSION="${APP_VERSION%%-*}"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
@@ -63,6 +50,8 @@ jobs:
     needs: setup
     runs-on: macos-15
     timeout-minutes: 30
+    env:
+      MACOS_CERT_P12_BASE64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -78,10 +67,25 @@ jobs:
           sudo installer -pkg "$PKG" -target /
       - name: Install SDL2
         run: brew install sdl2
-      - name: Build self-contained .dmg
+      - name: Import signing certificate
+        if: env.MACOS_CERT_P12_BASE64 != ''
+        uses: apple-actions/import-codesign-certs@v7
+        with:
+          p12-file-base64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
+          p12-password: ${{ secrets.MACOS_CERT_P12_PASSWORD }}
+      - name: Store notarization credentials
+        if: env.MACOS_CERT_P12_BASE64 != ''
         env:
-          MACOS_SIGNING_IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}
-          MACOS_NOTARIZE_PROFILE: ${{ secrets.MACOS_NOTARIZE_PROFILE }}
+          APPLE_ID: ${{ secrets.MACOS_NOTARIZATION_USERNAME }}
+          APPLE_PASSWORD: ${{ secrets.MACOS_NOTARIZATION_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.MACOS_NOTARIZATION_TEAM_ID }}
+          SIGNING_IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}
+        run: |
+          xcrun notarytool store-credentials notary \
+            --apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID"
+          echo "MACOS_SIGNING_IDENTITY=$SIGNING_IDENTITY" >> "$GITHUB_ENV"
+          echo "MACOS_NOTARIZE_PROFILE=notary" >> "$GITHUB_ENV"
+      - name: Build self-contained .dmg
         run: ./scripts/package-mac.sh "${{ needs.setup.outputs.app_version }}"
       - uses: actions/upload-artifact@v4
         with:
