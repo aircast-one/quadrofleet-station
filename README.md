@@ -1,6 +1,14 @@
 # quadrofleet-station
 
-QuadroFleet Station Control.
+Ground station for OpenIPC 4G/LTE drones: low-latency H.265 video, CRSF
+telemetry and gamepad control over a VPN link.
+
+**[Download the latest release](https://github.com/aircast-one/quadrofleet-station/releases/latest)**
+— macOS `.dmg` (signed and notarized), Windows `.msi`, Linux `.deb`.
+
+![QuadroFleet Station on macOS with simulated video and telemetry](https://github.com/aircast-one/quadrofleet-station/releases/download/aircast-v1.0.4/quadrofleet-station-macos.jpg)
+
+*macOS build decoding a simulated H.265 stream with simulated CRSF telemetry.*
 
 ## What this repository adds: macOS support
 
