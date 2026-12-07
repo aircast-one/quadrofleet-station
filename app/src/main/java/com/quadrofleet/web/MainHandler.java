@@ -12,96 +12,42 @@ import org.eclipse.jetty.server.Response;
 import org.eclipse.jetty.util.Callback;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Paths;
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 
 public class MainHandler extends Handler.Abstract {
 
-    private static boolean indexPage(Response response, Callback callback) throws IOException {
-        ByteBuffer content = ByteBuffer.wrap(Files.readAllBytes(Paths.get("src/main/resources/web/map.html")));
-
-        response.getHeaders().put(HttpHeader.CONTENT_TYPE, "text/html");
-        response.getHeaders().put(HttpHeader.CONTENT_LENGTH, content.remaining());
-        response.setStatus(HttpStatus.OK_200);
-        response.write(true, content, callback);
-
-        callback.succeeded();
-        return true;
+    record Asset(String resource, String contentType) {
     }
 
-    private static boolean getFavicon(Response response, Callback callback) throws IOException {
-        ByteBuffer content = ByteBuffer.wrap(Files.readAllBytes(Paths.get("src/main/resources/web/favicon.ico")));
+    static final Map<String, Asset> ASSETS = Map.of(
+            "/", new Asset("/web/map.html", "text/html"),
+            "/img/favicon.ico", new Asset("/web/favicon.ico", "image/x-icon"),
+            "/img/drone-icon.png", new Asset("/web/img/drone-icon.png", "image/png"),
+            "/img/target-icon.png", new Asset("/web/img/target-icon.png", "image/png"),
+            "/img/home-icon.png", new Asset("/web/img/home-icon.png", "image/png"),
+            "/css/style.css", new Asset("/web/css/style.css", "text/css"),
+            "/js/script.js", new Asset("/web/js/script.js", "text/javascript")
+    );
 
-        response.getHeaders().put(HttpHeader.CONTENT_TYPE, "image/x-icon");
-        response.getHeaders().put(HttpHeader.CONTENT_LENGTH, content.remaining());
-        response.setStatus(HttpStatus.OK_200);
-        response.write(true, content, callback);
+    private static boolean serveAsset(Asset asset, Response response, Callback callback) throws IOException {
+        try (InputStream stream = MainHandler.class.getResourceAsStream(asset.resource())) {
+            if (stream == null) {
+                return notFound(response, callback);
+            }
 
-        callback.succeeded();
-        return true;
-    }
+            ByteBuffer content = ByteBuffer.wrap(stream.readAllBytes());
 
-    private static boolean getDroneIconPng(Response response, Callback callback) throws IOException {
-        ByteBuffer content = ByteBuffer.wrap(Files.readAllBytes(Paths.get("src/main/resources/web/img/drone-icon.png")));
+            response.getHeaders().put(HttpHeader.CONTENT_TYPE, asset.contentType());
+            response.getHeaders().put(HttpHeader.CONTENT_LENGTH, content.remaining());
+            response.setStatus(HttpStatus.OK_200);
+            response.write(true, content, callback);
 
-        response.getHeaders().put(HttpHeader.CONTENT_TYPE, "image/png");
-        response.getHeaders().put(HttpHeader.CONTENT_LENGTH, content.remaining());
-        response.setStatus(HttpStatus.OK_200);
-        response.write(true, content, callback);
-
-        callback.succeeded();
-        return true;
-    }
-
-    private static boolean getTargetIconPng(Response response, Callback callback) throws IOException {
-        ByteBuffer content = ByteBuffer.wrap(Files.readAllBytes(Paths.get("src/main/resources/web/img/target-icon.png")));
-
-        response.getHeaders().put(HttpHeader.CONTENT_TYPE, "image/png");
-        response.getHeaders().put(HttpHeader.CONTENT_LENGTH, content.remaining());
-        response.setStatus(HttpStatus.OK_200);
-        response.write(true, content, callback);
-
-        callback.succeeded();
-        return true;
-    }
-
-    private static boolean getHomeIconPng(Response response, Callback callback) throws IOException {
-        ByteBuffer content = ByteBuffer.wrap(Files.readAllBytes(Paths.get("src/main/resources/web/img/home-icon.png")));
-
-        response.getHeaders().put(HttpHeader.CONTENT_TYPE, "image/png");
-        response.getHeaders().put(HttpHeader.CONTENT_LENGTH, content.remaining());
-        response.setStatus(HttpStatus.OK_200);
-        response.write(true, content, callback);
-
-        callback.succeeded();
-        return true;
-    }
-
-    private static boolean styleCss(Response response, Callback callback) throws IOException {
-        ByteBuffer content = ByteBuffer.wrap(Files.readAllBytes(Paths.get("src/main/resources/web/css/style.css")));
-
-        response.getHeaders().put(HttpHeader.CONTENT_TYPE, "text/css");
-        response.getHeaders().put(HttpHeader.CONTENT_LENGTH, content.remaining());
-        response.setStatus(HttpStatus.OK_200);
-        response.write(true, content, callback);
-
-        callback.succeeded();
-        return true;
-    }
-
-    private static boolean jsScript(Response response, Callback callback) throws IOException {
-        ByteBuffer content = ByteBuffer.wrap(Files.readAllBytes(Paths.get("src/main/resources/web/js/script.js")));
-
-        response.getHeaders().put(HttpHeader.CONTENT_TYPE, "text/javascript");
-        response.getHeaders().put(HttpHeader.CONTENT_LENGTH, content.remaining());
-        response.setStatus(HttpStatus.OK_200);
-        response.write(true, content, callback);
-
-        callback.succeeded();
-        return true;
+            return true;
+        }
     }
 
     private static boolean getTelemetry(Response response, Callback callback) {
@@ -138,8 +84,7 @@ public class MainHandler extends Handler.Abstract {
 
                     FlightConfigService.getInstance().getFlightConfig().getMapPoints().clear();
                     FlightConfigService.getInstance().getFlightConfig().getMapPoints().addAll(mapPoint.getPoints());
-                } catch (JsonProcessingException e) {
-                    //
+                } catch (JsonProcessingException ignored) {
                 }
 
                 ByteBuffer content = ByteBuffer.wrap("{\"status\": \"OK\"}".getBytes(StandardCharsets.UTF_8));
@@ -165,19 +110,16 @@ public class MainHandler extends Handler.Abstract {
 
     @Override
     public boolean handle(Request request, Response response, Callback callback) throws Exception {
-        return switch (request.getHttpURI().getPath()) {
-            case "/" -> indexPage(response, callback);
+        String path = request.getHttpURI().getPath();
+        Asset asset = ASSETS.get(path);
+
+        if (asset != null) {
+            return serveAsset(asset, response, callback);
+        }
+
+        return switch (path) {
             case "/telemetry" -> getTelemetry(response, callback);
             case "/map-points" -> updateMapPointList(request, response, callback);
-
-            case "/img/favicon.ico" -> getFavicon(response, callback);
-            case "/img/drone-icon.png" -> getDroneIconPng(response, callback);
-            case "/img/target-icon.png" -> getTargetIconPng(response, callback);
-            case "/img/home-icon.png" -> getHomeIconPng(response, callback);
-
-            case "/css/style.css" -> styleCss(response, callback);
-            case "/js/script.js" -> jsScript(response, callback);
-
             default -> notFound(response, callback);
         };
     }
